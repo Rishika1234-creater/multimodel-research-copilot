@@ -1,4 +1,3 @@
-
 import { useState, useEffect, useCallback } from "react";
 import Navbar from "./components/Navbar";
 import UploadPanel from "./components/UploadPanel";
@@ -12,14 +11,18 @@ function App() {
   const [conversations, setConversations] = useState([]);
 
   const [dashboard, setDashboard] = useState({
-    total_papers: 0,
-    ready_papers: 0,
+    total_documents: 0,
+    total_chats: 0,
+    total_conversations: 0,
     total_pages: 0,
-    total_messages: 0,
   });
 
   const [activePage, setActivePage] = useState("Dashboard");
   const [selectedChatId, setSelectedChatId] = useState(null);
+  const [activeConversationId, setActiveConversationId] = useState(null);
+  const [activeConversationType, setActiveConversationType] = useState(null);
+  const [activeConversationDocumentIds, setActiveConversationDocumentIds] = useState([]);
+  const [selectedDocumentId, setSelectedDocumentId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -33,24 +36,24 @@ function App() {
 
       const [
         documentsResponse,
-        historyResponse,
+        conversationsResponse,
         dashboardResponse,
       ] = await Promise.all([
         fetch(`${API}/documents`),
-        fetch(`${API}/history`),
+        fetch(`${API}/conversations`),
         fetch(`${API}/dashboard`),
       ]);
 
       if (
         !documentsResponse.ok ||
-        !historyResponse.ok ||
+        !conversationsResponse.ok ||
         !dashboardResponse.ok
       ) {
         throw new Error("Could not load workspace data");
       }
 
       const documentsData = await documentsResponse.json();
-      const historyData = await historyResponse.json();
+      const conversationsData = await conversationsResponse.json();
       const dashboardData = await dashboardResponse.json();
 
       const formattedDocuments = (
@@ -66,7 +69,7 @@ function App() {
       }));
 
       setDocuments(formattedDocuments);
-      setConversations(historyData.history || []);
+      setConversations(conversationsData.conversations || []);
       setDashboard(dashboardData);
 
     } catch (error) {
@@ -89,35 +92,119 @@ function App() {
   ];
 
   function openChat() {
-    setActivePage("Research Chat");
-  }
-
-  // Start a fresh chat
-  function startNewChat() {
+    setSelectedDocumentId(null);
     setMessages([]);
     setSelectedChatId(null);
+    setActiveConversationId(null);
+    setActiveConversationType(null);
+    setActiveConversationDocumentIds([]);
     setActivePage("Research Chat");
   }
 
-  // Reopen a saved question and answer
-  function openSavedChat(chat) {
-    const savedMessages = [
-      {
-        id: `user-${chat.id}`,
-        role: "user",
-        text: chat.question,
-      },
-      {
-        id: `assistant-${chat.id}`,
-        role: "assistant",
-        text: chat.answer,
-        citations: chat.sources || [],
-      },
-    ];
-
-    setMessages(savedMessages);
-    setSelectedChatId(chat.id);
+  async function openDocumentChat(doc) {
+    setSelectedDocumentId(doc.backendDocumentId);
+    setMessages([]);
+    setSelectedChatId(null);
+    setActiveConversationId(null);
+    setActiveConversationType(null);
+    setActiveConversationDocumentIds([]);
     setActivePage("Research Chat");
+
+    try {
+      const response = await fetch(
+        `${API}/conversations?document_id=${encodeURIComponent(doc.backendDocumentId)}`
+      );
+
+      if (!response.ok) {
+        throw new Error("Could not load this paper's conversations");
+      }
+
+      const data = await response.json();
+
+      const latestConversation = (data.conversations || []).find(
+        (conversation) => conversation.chat_type === "document"
+      );
+
+      if (latestConversation) {
+        const detailResponse = await fetch(
+          `${API}/conversations/${latestConversation.conversation_id}`
+        );
+
+        if (!detailResponse.ok) {
+          throw new Error("Could not reopen the previous conversation");
+        }
+
+        const detail = await detailResponse.json();
+
+        setMessages(detail.messages || []);
+        setSelectedChatId(latestConversation.conversation_id);
+        setActiveConversationId(latestConversation.conversation_id);
+        setActiveConversationType(latestConversation.chat_type);
+        setActiveConversationDocumentIds(
+          latestConversation.document_ids || []
+        );
+      }
+    } catch (error) {
+      console.error("Paper conversation loading error:", error);
+      alert(error.message);
+    }
+  }
+
+  function exitDocumentChat() {
+    setSelectedDocumentId(null);
+    setMessages([]);
+    setSelectedChatId(null);
+    setActiveConversationId(null);
+    setActiveConversationType(null);
+    setActiveConversationDocumentIds([]);
+  }
+
+  function startNewChat({ preserveDocument = false } = {}) {
+    setMessages([]);
+    setSelectedChatId(null);
+    setActiveConversationId(null);
+    setActiveConversationType(null);
+    setActiveConversationDocumentIds([]);
+
+    if (!preserveDocument) {
+      setSelectedDocumentId(null);
+    }
+
+    setActivePage("Research Chat");
+  }
+
+  async function openSavedChat(chat) {
+    try {
+      const conversationId = chat.conversation_id;
+
+      const response = await fetch(
+        `${API}/conversations/${conversationId}`
+      );
+
+      if (!response.ok) {
+        throw new Error("Could not reopen this conversation");
+      }
+
+      const data = await response.json();
+
+      setMessages(data.messages || []);
+      setSelectedChatId(conversationId);
+      setActiveConversationId(conversationId);
+      setActiveConversationType(chat.chat_type);
+      setActiveConversationDocumentIds(chat.document_ids || []);
+
+      setSelectedDocumentId(
+        chat.chat_type === "document"
+          ? chat.document_ids?.[0] || null
+          : null
+      );
+
+      setActivePage("Research Chat");
+
+    } catch (error) {
+      console.error("Conversation loading error:", error);
+      alert(error.message);
+    }
   }
 
   return (
@@ -218,12 +305,12 @@ function App() {
                     {[
                       {
                         label: "Total Papers",
-                        value: dashboard.total_papers,
+                        value: dashboard.total_documents,
                         icon: "▤",
                       },
                       {
                         label: "Ready Papers",
-                        value: dashboard.ready_papers,
+                        value: readyDocuments.length,
                         icon: "✓",
                       },
                       {
@@ -233,7 +320,7 @@ function App() {
                       },
                       {
                         label: "Chat Messages",
-                        value: dashboard.total_messages,
+                        value: dashboard.total_chats,
                         icon: "✧",
                       },
                     ].map((stat) => (
@@ -252,7 +339,7 @@ function App() {
                         </div>
 
                         <h2 className="text-3xl font-bold mt-4">
-                          {stat.value}
+                          {stat.value ?? 0}
                         </h2>
                       </div>
                     ))}
@@ -422,10 +509,10 @@ function App() {
                               </span>
 
                               <button
-                                onClick={openChat}
+                                onClick={() => openDocumentChat(doc)}
                                 className="text-sm text-blue-400 hover:text-blue-300"
                               >
-                                Open Chat →
+                                Open Paper Chat →
                               </button>
                             </div>
                           </div>
@@ -456,7 +543,11 @@ function App() {
                       </p>
 
                       <button
-                        onClick={startNewChat}
+                        onClick={() =>
+                          startNewChat({
+                            preserveDocument: Boolean(selectedDocumentId),
+                          })
+                        }
                         className="text-sm bg-blue-600 hover:bg-blue-500 px-3 py-2 rounded-lg"
                       >
                         + New Chat
@@ -467,6 +558,20 @@ function App() {
                       messages={messages}
                       setMessages={setMessages}
                       documents={documents}
+                      selectedDocumentId={selectedDocumentId}
+                      selectedDocument={
+                        documents.find(
+                          (doc) =>
+                            doc.backendDocumentId === selectedDocumentId
+                        ) || null
+                      }
+                      onExitDocumentChat={exitDocumentChat}
+                      conversationId={activeConversationId}
+                      setConversationId={setActiveConversationId}
+                      setConversationType={setActiveConversationType}
+                      setConversationDocumentIds={setActiveConversationDocumentIds}
+                      conversationType={activeConversationType}
+                      conversationDocumentIds={activeConversationDocumentIds}
                       onChatComplete={loadData}
                     />
                   </div>
@@ -516,7 +621,7 @@ function App() {
                       <div className="space-y-4">
                         {conversations.map((chat) => (
                           <button
-                            key={chat.id}
+                            key={chat.conversation_id}
                             onClick={() => openSavedChat(chat)}
                             className="w-full text-left border border-slate-700 hover:border-blue-500 bg-slate-800/60 hover:bg-slate-800 rounded-xl p-5 transition"
                           >
@@ -524,29 +629,29 @@ function App() {
                               <span className="text-xs text-blue-400 font-semibold">
                                 {chat.chat_type === "comparison"
                                   ? "PAPER COMPARISON"
-                                  : "RESEARCH QUESTION"}
+                                  : chat.chat_type === "document"
+                                  ? "PAPER CONVERSATION"
+                                  : "RESEARCH CONVERSATION"}
                               </span>
 
                               <span className="text-xs text-slate-500">
-                                {chat.created_at
+                                {chat.updated_at
+                                  ? new Date(chat.updated_at).toLocaleString()
+                                  : chat.created_at
                                   ? new Date(chat.created_at).toLocaleString()
                                   : ""}
                               </span>
                             </div>
 
                             <p className="text-sm font-semibold text-white mb-2">
-                              {chat.question}
+                              {chat.title || "Research conversation"}
                             </p>
 
-                            <p className="text-sm text-slate-400 line-clamp-2">
-                              {chat.answer}
+                            <p className="text-sm text-slate-400">
+                              {chat.document_ids?.length || 0} linked paper(s)
                             </p>
 
-                            <div className="flex justify-between items-center mt-4">
-                              <span className="text-xs text-slate-500">
-                                {chat.sources?.length || 0} sources
-                              </span>
-
+                            <div className="flex justify-end items-center mt-4">
                               <span className="text-sm text-blue-400">
                                 Reopen Chat →
                               </span>

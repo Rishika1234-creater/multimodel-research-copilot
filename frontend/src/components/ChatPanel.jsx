@@ -1,4 +1,3 @@
-
 import { useState, useEffect } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -119,6 +118,15 @@ function ChatPanel({
   messages,
   setMessages,
   documents,
+  selectedDocumentId,
+  selectedDocument,
+  onExitDocumentChat,
+  conversationId,
+  setConversationId,
+  setConversationType,
+  setConversationDocumentIds,
+  conversationType,
+  conversationDocumentIds,
   onChatComplete,
 }) {
   const [input, setInput] = useState("");
@@ -131,6 +139,7 @@ function ChatPanel({
   );
 
   const hasDocuments = readyDocuments.length > 0;
+  const isDocumentChat = Boolean(selectedDocumentId);
 
   // Scroll to the latest message whenever messages change
   useEffect(() => {
@@ -141,30 +150,152 @@ function ChatPanel({
     }
   }, [messages, loading]);
 
+  // Reset comparison selection whenever the active paper changes.
+  useEffect(() => {
+    setCompareMode(conversationType === "comparison");
+
+    setSelectedDocumentIds(
+      conversationType === "comparison"
+        ? conversationDocumentIds || []
+        : []
+    );
+  }, [selectedDocumentId, conversationType, conversationDocumentIds]);
+
+  // Restore the saved chat when a paper chat is opened.
+  // Runs only when the selected paper changes (not after every message).
+  useEffect(() => {
+    if (!selectedDocumentId) return;
+
+    // Reopened from History: parent already loaded this conversation.
+    if (
+      conversationId &&
+      conversationType === "document" &&
+      messages.length > 0
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadPaperConversation() {
+      try {
+        // 1. Find this paper's saved (single-paper) conversations
+        const listRes = await fetch(
+          `http://localhost:8000/conversations?document_id=${selectedDocumentId}`
+        );
+
+        if (!listRes.ok) return;
+
+        const listData = await listRes.json();
+
+        const paperConversations = (listData.conversations || []).filter(
+          (c) => c.chat_type === "document"
+        );
+
+        if (cancelled || paperConversations.length === 0) return;
+
+        // Pick the most recently updated one
+        const latest = [...paperConversations].sort((a, b) =>
+          String(b.updated_at || b.created_at || "").localeCompare(
+            String(a.updated_at || a.created_at || "")
+          )
+        )[0];
+
+        // 2. Load its messages
+        const convoRes = await fetch(
+          `http://localhost:8000/conversations/${latest.conversation_id}`
+        );
+
+        if (!convoRes.ok) return;
+
+        const convoData = await convoRes.json();
+
+        if (cancelled) return;
+
+        // Handles both {role, text/content} messages and {question, answer} rows
+        const restored = [];
+
+        (convoData.messages || []).forEach((m) => {
+          if (m.question !== undefined && m.answer !== undefined) {
+            restored.push({
+              id: crypto.randomUUID(),
+              role: "user",
+              text: m.question,
+            });
+            restored.push({
+              id: crypto.randomUUID(),
+              role: "assistant",
+              text: m.answer,
+              citations: m.sources || m.citations || [],
+            });
+          } else {
+            restored.push({
+              id: m.id ? String(m.id) : crypto.randomUUID(),
+              role: m.role,
+              text: m.text ?? m.content ?? "",
+              citations: m.sources || m.citations || [],
+            });
+          }
+        });
+
+        setConversationId(latest.conversation_id);
+        setConversationType("document");
+        setConversationDocumentIds([selectedDocumentId]);
+        setMessages(restored);
+      } catch (err) {
+        console.error("Could not load paper conversation", err);
+      }
+    }
+
+    loadPaperConversation();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDocumentId]);
+
   function toggleCompareMode() {
     const nextMode = !compareMode;
 
     setCompareMode(nextMode);
+    setMessages([]);
+    setConversationId(null);
+    setConversationType(nextMode ? "comparison" : null);
 
     if (nextMode) {
-      setSelectedDocumentIds(
-        readyDocuments.map((doc) => doc.backendDocumentId)
+      const defaultDocumentIds = readyDocuments.map(
+        (doc) => doc.backendDocumentId
       );
+
+      setSelectedDocumentIds(defaultDocumentIds);
+      setConversationDocumentIds(defaultDocumentIds);
+    } else {
+      setSelectedDocumentIds([]);
+      setConversationDocumentIds([]);
     }
   }
 
   function handleDocumentSelection(documentId) {
-    setSelectedDocumentIds((prev) =>
-      prev.includes(documentId)
-        ? prev.filter((id) => id !== documentId)
-        : [...prev, documentId]
-    );
+    const nextIds = selectedDocumentIds.includes(documentId)
+      ? selectedDocumentIds.filter((id) => id !== documentId)
+      : [...selectedDocumentIds, documentId];
+
+    setSelectedDocumentIds(nextIds);
+    setConversationDocumentIds(nextIds);
   }
 
   async function handleSend() {
     const question = input.trim();
 
     if (!question || !hasDocuments || loading) return;
+
+    if (isDocumentChat && !selectedDocument) {
+      alert(
+        "The selected paper is no longer available. Please reopen it from Library."
+      );
+      return;
+    }
 
     if (compareMode && selectedDocumentIds.length < 2) {
       alert("Please select at least two research papers to compare.");
@@ -186,15 +317,74 @@ function ChatPanel({
         ? "http://localhost:8000/compare"
         : "http://localhost:8000/ask";
 
+      // Create a conversation before sending the first question.
+      let activeConversationId = conversationId;
+
+      if (!activeConversationId) {
+        const chatType = compareMode
+          ? "comparison"
+          : isDocumentChat
+          ? "document"
+          : "normal";
+
+        const documentIds = compareMode
+          ? selectedDocumentIds
+          : isDocumentChat
+          ? [selectedDocumentId]
+          : [];
+
+        const createResponse = await fetch(
+          "http://localhost:8000/conversations",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              chat_type: chatType,
+              document_ids: documentIds,
+              title: question.slice(0, 80),
+            }),
+          }
+        );
+
+        const createData = await createResponse.json();
+
+        if (!createResponse.ok) {
+          throw new Error(
+            createData.detail || "Could not create conversation"
+          );
+        }
+
+        activeConversationId =
+          createData.conversation?.conversation_id;
+
+        if (!activeConversationId) {
+          throw new Error(
+            "Conversation ID was not returned by backend"
+          );
+        }
+
+        setConversationId(activeConversationId);
+        setConversationType(chatType);
+        setConversationDocumentIds(documentIds);
+      }
+
+      // Send question with its conversation ID.
       const requestBody = compareMode
         ? {
             question,
             document_ids: selectedDocumentIds,
             top_k_per_document: 4,
+            conversation_id: activeConversationId,
           }
         : {
             question,
             top_k: 5,
+            ...(isDocumentChat
+              ? { document_id: selectedDocumentId }
+              : {}),
+            conversation_id: activeConversationId,
           };
 
       const response = await fetch(endpoint, {
@@ -208,7 +398,13 @@ function ChatPanel({
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.detail || "Something went wrong");
+        throw new Error(
+          data.detail || "Something went wrong"
+        );
+      }
+
+      if (data.conversation_id) {
+        setConversationId(data.conversation_id);
       }
 
       const assistantMessage = {
@@ -220,7 +416,7 @@ function ChatPanel({
 
       setMessages((prev) => [...prev, assistantMessage]);
 
-      // Refresh saved history and dashboard from SQLite
+      // Refresh saved history and dashboard.
       if (onChatComplete) {
         await onChatComplete();
       }
@@ -255,25 +451,41 @@ function ChatPanel({
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-white">
-              {compareMode ? "Research Comparison" : "Ask anything"}
+              {compareMode
+                ? "Research Comparison"
+                : isDocumentChat
+                ? `Chat: ${selectedDocument?.name || "Selected paper"}`
+                : "Ask anything"}
             </h2>
 
             <p className="text-sm text-slate-400 mt-1">
-              {readyDocuments.length} research papers ready
+              {isDocumentChat
+                ? "Answers are restricted to this paper"
+                : `${readyDocuments.length} research papers ready`}
             </p>
           </div>
 
-          <button
-            onClick={toggleCompareMode}
-            disabled={readyDocuments.length < 2 || loading}
-            className={`px-4 py-2 rounded-lg text-sm font-medium transition ${
-              compareMode
-                ? "bg-purple-600 text-white"
-                : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-            } disabled:opacity-40 disabled:cursor-not-allowed`}
-          >
-            {compareMode ? "Exit Compare" : "Compare Papers"}
-          </button>
+          {isDocumentChat ? (
+            <button
+              onClick={onExitDocumentChat}
+              disabled={loading}
+              className="px-4 py-2 rounded-lg text-sm font-medium bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+            >
+              All Papers Mode
+            </button>
+          ) : (
+            <button
+              onClick={toggleCompareMode}
+              disabled={readyDocuments.length < 2 || loading}
+              className={`px-4 py-2 rounded-lg text-sm font-medium transition ${
+                compareMode
+                  ? "bg-purple-600 text-white"
+                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+              } disabled:opacity-40 disabled:cursor-not-allowed`}
+            >
+              {compareMode ? "Exit Compare" : "Compare Papers"}
+            </button>
+          )}
         </div>
 
         {/* Document selection */}
@@ -324,12 +536,16 @@ function ChatPanel({
             <h3 className="text-xl font-semibold text-white">
               {compareMode
                 ? "Compare your research papers"
+                : isDocumentChat
+                ? `Ask questions about ${selectedDocument?.name || "this paper"}`
                 : "Welcome to Research Copilot"}
             </h3>
 
             <p className="text-sm text-slate-400 mt-2">
               {compareMode
                 ? "Ask about differences in methodology, findings, objectives and limitations."
+                : isDocumentChat
+                ? "This conversation uses only the selected paper. Switch to All Papers Mode to ask across your library."
                 : "Upload research papers and ask questions about them."}
             </p>
           </div>
@@ -352,7 +568,9 @@ function ChatPanel({
               }`}
             >
               <p className="text-xs font-semibold mb-2 opacity-70">
-                {message.role === "user" ? "You" : "Research Copilot"}
+                {message.role === "user"
+                  ? "You"
+                  : "Research Copilot"}
               </p>
 
               {message.role === "assistant" ? (
@@ -410,6 +628,8 @@ function ChatPanel({
                 ? "Upload a research paper first..."
                 : compareMode
                 ? "Ask something to compare selected papers..."
+                : isDocumentChat
+                ? `Ask a question about ${selectedDocument?.name || "this paper"}...`
                 : "Ask a question about your research papers..."
             }
             disabled={!hasDocuments || loading}

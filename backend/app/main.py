@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import pymupdf
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -18,7 +18,10 @@ from app.database import (
     save_chat,
     get_all_documents,
     get_all_chats,
-    get_dashboard_stats
+    get_dashboard_stats,
+    create_conversation,
+    get_all_conversations,
+    get_conversation_messages
 )
 
 
@@ -62,12 +65,21 @@ def get_api_key():
 class SearchRequest(BaseModel):
     question: str
     top_k: int = 5
+    document_id: str | None = None
+    conversation_id: str | None = None
 
 
 class CompareRequest(BaseModel):
     question: str
     document_ids: list[str]
     top_k_per_document: int = 4
+    conversation_id: str | None = None
+
+
+class ConversationCreateRequest(BaseModel):
+    chat_type: str = "normal"
+    document_ids: list[str] = Field(default_factory=list)
+    title: str | None = None
 
 
 # Divide PDF text into chunks
@@ -232,7 +244,7 @@ def cosine_similarity(vector1, vector2):
 
 
 # Search relevant chunks across all uploaded documents
-def search_relevant_chunks(question, top_k=5):
+def search_relevant_chunks(question, top_k=5, document_id=None):
     storage_file = (
         Path(__file__).resolve().parent.parent
         / "storage"
@@ -249,11 +261,22 @@ def search_relevant_chunks(question, top_k=5):
     if not saved_documents:
         raise RuntimeError("No documents uploaded yet")
 
+    if document_id:
+        selected_documents = [
+            document for document in saved_documents
+            if document.get("document_id") == document_id
+        ]
+
+        if not selected_documents:
+            raise ValueError("Selected document was not found")
+    else:
+        selected_documents = saved_documents
+
     api_key = get_api_key()
     query_vector = create_query_embedding(question, api_key)
     results = []
 
-    for document in saved_documents:
+    for document in selected_documents:
         for chunk in document["chunks"]:
             score = cosine_similarity(
                 query_vector,
@@ -374,7 +397,101 @@ def health():
     return {"status": "ok"}
 
 
-# Upload PDF
+# ==========================================
+# CONVERSATION APIs
+# ==========================================
+
+# Create a new conversation
+@app.post("/conversations")
+def create_new_conversation(request: ConversationCreateRequest):
+    try:
+        if request.chat_type not in [
+            "normal",
+            "document",
+            "comparison"
+        ]:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid conversation type"
+            )
+
+        conversation = create_conversation(
+            chat_type=request.chat_type,
+            document_ids=request.document_ids,
+            title=request.title
+        )
+
+        return {
+            "success": True,
+            "conversation": conversation
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=str(error)
+        )
+
+
+# Get all conversations, optionally filtered by paper
+@app.get("/conversations")
+def get_conversations(document_id: str | None = None):
+    try:
+        return {
+            "conversations": get_all_conversations(document_id)
+        }
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=str(error)
+        )
+
+
+# Get all messages from one conversation
+@app.get("/conversations/{conversation_id}")
+def get_conversation(conversation_id: str):
+    try:
+        conversations = get_all_conversations()
+
+        conversation = next(
+            (
+                item for item in conversations
+                if item["conversation_id"] == conversation_id
+            ),
+            None
+        )
+
+        if conversation is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Conversation not found"
+            )
+
+        messages = get_conversation_messages(conversation_id)
+
+        return {
+            "conversation": conversation,
+            "messages": messages
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=str(error)
+        )
+
+
+# ==========================================
+# PDF UPLOAD
+# ==========================================
+
 @app.post("/upload")
 async def upload(file: UploadFile = File(...)):
     if file.content_type != "application/pdf":
@@ -473,7 +590,10 @@ def search(request: SearchRequest):
         )
 
 
-# Normal question-answering API
+# ==========================================
+# NORMAL QUESTION-ANSWERING API
+# ==========================================
+
 @app.post("/ask")
 def ask_question(request: SearchRequest):
     question = request.question.strip()
@@ -487,7 +607,8 @@ def ask_question(request: SearchRequest):
     try:
         results = search_relevant_chunks(
             question,
-            request.top_k
+            request.top_k,
+            document_id=request.document_id
         )
 
         if not results:
@@ -602,26 +723,31 @@ Answer:
             for item in results
         ]
 
-        # Save normal chat to SQLite
-        save_chat(
+        conversation_id = save_chat(
             question=question,
             answer=answer,
-            chat_type="normal",
-            document_ids=list({
-                item["document_id"]
-                for item in results
-            }),
-            sources=sources
+            chat_type="document" if request.document_id else "normal",
+            document_ids=(
+                [request.document_id]
+                if request.document_id
+                else list({item["document_id"] for item in results})
+            ),
+            sources=sources,
+            conversation_id=request.conversation_id
         )
 
         return {
             "question": question,
             "answer": answer,
-            "sources": sources
+            "sources": sources,
+            "conversation_id": conversation_id
         }
 
     except HTTPException:
         raise
+
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error))
 
     except urllib.error.HTTPError as error:
         error_body = error.read().decode("utf-8", errors="replace")
@@ -638,7 +764,10 @@ Answer:
         )
 
 
-# Compare selected research papers
+# ==========================================
+# COMPARE SELECTED RESEARCH PAPERS
+# ==========================================
+
 @app.post("/compare")
 def compare_documents(request: CompareRequest):
     started_at = time.perf_counter()
@@ -908,20 +1037,21 @@ Write the detailed comparison now:
             f"{time.perf_counter() - started_at:.2f}s."
         )
 
-        # Save comparison chat to SQLite
-        save_chat(
+        conversation_id = save_chat(
             question=question,
             answer=answer,
             chat_type="comparison",
             document_ids=document_ids,
-            sources=sources
+            sources=sources,
+            conversation_id=request.conversation_id
         )
 
         return {
             "question": question,
             "answer": answer,
             "compared_documents": compared_documents,
-            "sources": sources
+            "sources": sources,
+            "conversation_id": conversation_id
         }
 
     except HTTPException:
@@ -970,6 +1100,10 @@ Write the detailed comparison now:
         )
 
 
+# ==========================================
+# DOCUMENTS, HISTORY AND DASHBOARD
+# ==========================================
+
 # Get all uploaded documents
 @app.get("/documents")
 def get_documents():
@@ -985,7 +1119,7 @@ def get_documents():
         )
 
 
-# Get complete chat history
+# Get complete chat history (legacy endpoint preserved)
 @app.get("/history")
 def get_history():
     try:
