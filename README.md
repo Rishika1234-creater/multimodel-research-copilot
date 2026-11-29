@@ -24,8 +24,8 @@ The goal is to help users interact with research papers more efficiently by uplo
 ### 📄 1. Multi-PDF Upload
 - Upload multiple research papers in PDF format.
 - Extract text from uploaded PDF documents.
-- Generate document IDs and store document metadata.
-- Track uploaded papers in the Library.
+- Generate unique document IDs and store document metadata.
+- Track uploaded papers in the document library.
 
 ### 🔍 2. Semantic Search
 - Generate vector embeddings from document chunks.
@@ -35,29 +35,40 @@ The goal is to help users interact with research papers more efficiently by uplo
 
 ### 🤖 3. AI-Powered Research Q&A
 - Ask natural-language questions about uploaded research papers.
-- Retrieve relevant document context.
-- Generate answers using Gemini 2.5 Flash.
-- Display answers in a formatted chat interface.
+- Retrieve relevant document context before generating answers.
+- Generate responses using Gemini 2.5 Flash.
+- Display formatted answers in an interactive chat interface.
+- Keep answers grounded in the selected research paper.
 
 ### 🔄 4. Multi-PDF Comparison
-- Select multiple research papers.
+- Select multiple research papers for comparison.
 - Ask questions that require comparing information across documents.
-- Retrieve relevant chunks separately for selected documents.
+- Retrieve relevant chunks separately from selected documents.
 - Generate comparison-based answers with source information.
 
-### 📚 5. Research History
-- Store questions and generated answers in SQLite.
-- Save document references and source information.
-- Reopen previously saved research questions and answers.
-- Start a new research chat whenever needed.
+### 💬 5. Conversation Management
+- Maintain separate research conversations for different papers.
+- Start a new chat without deleting previously saved conversations.
+- Reopen existing conversations and continue research.
+- Preserve previous questions and AI-generated answers.
+- Keep research discussions organized through conversation history.
 
-### 📊 6. Dashboard
+### 📚 6. Research History
+- Store questions and generated answers in SQLite.
+- Save associated document references and source information.
+- View previously saved research conversations.
+- Reopen conversations to access their complete message history.
+
+### 📊 7. Dashboard
 - View total uploaded papers.
-- Track ready documents.
-- View total pages and saved research interactions.
+- Track document statistics and total pages.
+- View saved research interactions and conversations.
 - Access the document library and research history.
 
----
+### 📁 8. Document Library
+- View uploaded research papers in one place.
+- Access individual papers and their associated research conversations.
+- Organize research documents for easier navigation.
 
 ## 🏗️ How It Works — Pipeline Overview
 
@@ -226,18 +237,17 @@ Visit:
 
 ## 🔮 Future Improvements
 
-Potential improvements for future versions:
+The project can be extended further with the following enhancements:
 
-- Advanced agentic query planning and decomposition.
-- Retrieval sufficiency checking and query reformulation.
-- More advanced PDF layout and section-aware parsing.
-- Improved citation accuracy with page and section references.
-- Answer-grounding and hallucination verification.
-- Structured comparison tables for research findings.
-- Evaluation framework for retrieval and answer quality.
-- Cloud deployment for public access.
-
----
+- **Advanced RAG Pipeline:** Implement query decomposition, intelligent retrieval, and multi-step reasoning for complex research questions.
+- **Hybrid Search:** Combine semantic search with keyword-based retrieval to improve search accuracy.
+- **RAG Evaluation:** Introduce evaluation metrics to measure retrieval relevance, answer accuracy, and response quality.
+- **Advanced Citation Verification:** Improve citation precision with page numbers, section references, and source-level validation.
+- **Hallucination Detection:** Add an independent verification layer to identify unsupported claims in AI-generated answers.
+- **Research Insights:** Generate structured summaries, methodology comparisons, and result analysis across multiple papers.
+- **PDF Intelligence:** Improve extraction of tables, figures, equations, and complex document layouts.
+- **Cloud Deployment:** Deploy the application with scalable infrastructure, persistent storage, and secure API management.
+- **User Authentication:** Introduce secure user accounts and personalized research workspaces.
 
 ## 🎯 Project Objective
 
